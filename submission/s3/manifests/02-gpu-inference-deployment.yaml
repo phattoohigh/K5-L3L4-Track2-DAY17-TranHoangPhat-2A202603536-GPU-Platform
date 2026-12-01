@@ -1,0 +1,96 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gpu-inference
+  namespace: logix-vision
+  labels:
+    app: gpu-inference
+    tier: inference
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: gpu-inference
+  template:
+    metadata:
+      labels:
+        app: gpu-inference
+    spec:
+      priorityClassName: production-serving
+      nodeSelector:
+        accelerator: nvidia-tesla-t4
+      tolerations:
+        - key: "nvidia.com/gpu"
+          operator: "Exists"
+          effect: "NoSchedule"
+      containers:
+        - name: resnet18-fp16
+          image: registry.logix.vn/parcel-vision/gpu-inference:amp-fp16-v1
+          ports:
+            - containerPort: 9000
+              name: grpc
+            - containerPort: 8081
+              name: health
+          env:
+            - name: MODEL_PRECISION
+              value: "fp16"
+            - name: MEMORY_FORMAT
+              value: "channels_last"
+            - name: INFER_BATCH
+              value: "128"
+            - name: NUM_WORKERS
+              value: "2"
+            - name: WARMUP_ON_START
+              value: "true"
+          resources:
+            requests:
+              cpu: "4"
+              memory: "12Gi"
+              nvidia.com/gpu: 1
+            limits:
+              cpu: "4"
+              memory: "14Gi"
+              nvidia.com/gpu: 1
+          startupProbe:
+            httpGet:
+              path: /readyz
+              port: 8081
+            failureThreshold: 12
+            periodSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8081
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: 8081
+            periodSeconds: 10
+            timeoutSeconds: 2
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gpu-inference
+  namespace: logix-vision
+spec:
+  selector:
+    app: gpu-inference
+  ports:
+    - name: grpc
+      port: 9000
+      targetPort: 9000
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: gpu-inference-pdb
+  namespace: logix-vision
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app: gpu-inference

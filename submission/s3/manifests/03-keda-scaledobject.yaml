@@ -1,0 +1,42 @@
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: gpu-inference-queue-scaler
+  namespace: logix-vision
+spec:
+  scaleTargetRef:
+    name: gpu-inference
+  pollingInterval: 5
+  cooldownPeriod: 120
+  minReplicaCount: 2
+  maxReplicaCount: 4
+  triggers:
+    - type: redis-streams
+      metadata:
+        address: redis-streams.logix-vision.svc:6379
+        stream: parcel-frames
+        consumerGroup: gpu-workers
+        pendingEntriesCount: "500"
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: routing-postproc-hpa
+  namespace: logix-vision
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: routing-postproc
+  minReplicas: 2
+  maxReplicas: 7
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 60

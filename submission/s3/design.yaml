@@ -1,0 +1,71 @@
+# Section 3 · machine-readable half of your design. The checker recomputes every number here.
+# Your DESIGN.md explains WHY.
+app:
+  name: "LogiX-VN Parcel Vision Classifier (100x National Hub Scale)"
+  one_line: "Real-time conveyor-belt parcel image classification and automated diverter routing for 100 national sorting lines."
+load:
+  peak_rps: 12000
+  peak_to_avg: 4.0
+  slo_p95_ms: 120
+  assumption_why: "1x prototype serves 1 conveyor line at 120 parcels/s peak; scaling 100x to 100 national lines yields 12,000 req/s peak (3,000 req/s daily average, 4x mega-sale burst). Conveyor diverter sits 1.2 m downstream at 1.5 m/s (800 ms total budget; 680 ms camera/network/PLC leaves 120 ms p95 AI platform SLO)."
+tiers:
+  - name: "api-gateway"
+    kind: "Deployment"
+    bound: "io"
+    load_share: 1.0
+    per_replica_rps: 2000
+    target_util: 0.7
+    replicas_peak: 9
+    replicas_min: 3
+    latency_s: 0.020
+    in_flight: 240.0
+    cold_start_s: 3.0
+    scale_signal: "concurrency"
+    gpu: {type: none, per_replica: 0, sharing: none}
+  - name: "gpu-inference"
+    kind: "InferenceService"
+    bound: "gpu"
+    load_share: 1.0
+    per_replica_rps: 5000
+    target_util: 0.7
+    replicas_peak: 4
+    replicas_min: 2
+    latency_s: 0.015
+    in_flight: 180.0
+    cold_start_s: 25.0
+    scale_signal: "queue_depth"
+    gpu: {type: "NVIDIA Tesla T4", per_replica: 1, sharing: dedicated}
+  - name: "routing-postproc"
+    kind: "Deployment"
+    bound: "cpu"
+    load_share: 1.0
+    per_replica_rps: 2500
+    target_util: 0.7
+    replicas_peak: 7
+    replicas_min: 2
+    latency_s: 0.010
+    in_flight: 120.0
+    cold_start_s: 5.0
+    scale_signal: "cpu"
+    gpu: {type: none, per_replica: 0, sharing: none}
+evidence:
+  from_s1: {X_gpu_img_s: 21431.37771439902, T_cold_s: 0.3782100230000083}
+  from_s2: {queue_policy_p95_wait_s: 1.0, cpu_policy_p95_wait_s: 182.0}
+cost:
+  gpu_hour_usd: 0.526
+  gpu_hours_per_day_min: 48.0
+  gpu_hours_per_day_peak: 96.0
+  usd_per_1k_requests: 0.00019
+failure_modes:
+  - what: "Mega-sale conveyor burst outruns GPU pod 25s cold start (queue backlog explosion)"
+    detect: "Prometheus/KEDA alert when redis_queue_depth > 5000 or queue_p95_wait_ms > 40 for 10s"
+    respond: "Pre-scale to 4 GPU replicas on scheduled sale windows, trigger immediate KEDA scale-out, and shed non-critical audit-logging frames so primary diverter stays within 120 ms SLO"
+  - what: "Hub traffic skew or unstable hashing causes hot-partition overload on a single worker"
+    detect: "Monitor per-partition consumer lag skew and shard_imbalance_ratio > 1.25"
+    respond: "Enforce deterministic blake2b(parcel_id) sharding (proven 1.017x imbalance in S2) instead of hub-key partitioning and rebalance consumer group automatically"
+  - what: "Corrupt camera frames or FP16 precision drift produce NaN logits or low-confidence misroutes"
+    detect: "Shadow-compare 1% traffic against FP32 reference; alert if prediction_agreement < 0.98, nan_rate > 0.001, or p50_confidence < 0.70"
+    respond: "Route low-confidence parcels to manual-inspection chute and automatically toggle affected inference pods back to FP32 fallback mode"
+  - what: "GPU pod enters Running state before CUDA context and FP16 weights finish warmup, or suffers XID hardware fault"
+    detect: "readinessProbe /readyz failure during startup and NVIDIA DCGM exporter DCGM_FI_DEV_XID_ERRORS > 0"
+    respond: "Keep pod out of Service endpoints until /readyz confirms dummy batch-128 FP16 warmup succeeded; cordon and drain node on XID fault while N+1 replica absorbs load"
