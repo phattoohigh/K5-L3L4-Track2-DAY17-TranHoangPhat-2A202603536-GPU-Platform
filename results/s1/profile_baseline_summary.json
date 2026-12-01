@@ -1,0 +1,7 @@
+{
+  "tag": "baseline",
+  "data_wait_ms": 6.756886999937706,
+  "compute_ms": 17.342176000056497,
+  "time": 1796135587.3393433,
+  "device": "cuda"
+}
